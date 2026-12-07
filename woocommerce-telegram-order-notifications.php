@@ -21,7 +21,6 @@ const GROUP = 'wc-telegram-orders';
 const MESSAGE_ID_META = '_wcton_message_id';
 const IN_FLIGHT_META = '_wcton_delivery_unconfirmed';
 const CHAT_DELIVERY_META = '_wcton_chat_deliveries';
-const MAX_RATE_LIMIT_RETRIES = 3;
 const SETTINGS_OPTION = 'wcton_settings';
 
 if ( is_admin() ) {
@@ -146,12 +145,6 @@ function enqueue_automatically( int $order_id ): void {
 	if ( ! did_action( 'action_scheduler_init' ) || ! $order || ! is_paid_for_notification( $order ) ||
 		$order->get_meta( MESSAGE_ID_META ) || $order->get_meta( IN_FLIGHT_META ) ||
 		$order->get_meta( CHAT_DELIVERY_META ) ) {
-		return;
-	}
-	try {
-		configuration();
-	} catch ( \RuntimeException $error ) {
-		log_order_error( $order_id, $error );
 		return;
 	}
 	enqueue( $order_id );
@@ -315,6 +308,19 @@ function telegram_order_request( string $base, string $chat_id, string $message,
 	return telegram_request( $base, 'sendDocument', $body, 'multipart/form-data; boundary=' . $boundary );
 }
 
+function schedule_delivery_retry( int $order_id, int $attempt, string $chat_id, bool $resend, int $minimum_delay = 0 ): bool {
+	$delay = max( $minimum_delay, min( 3600, 60 * ( 2 ** min( 6, max( 0, $attempt ) ) ) ) );
+	$args = array( $order_id, $attempt + 1, true, $chat_id, $resend );
+	return as_has_scheduled_action( SEND_HOOK, $args, GROUP ) ||
+		(bool) as_schedule_single_action( time() + $delay, SEND_HOOK, $args, GROUP );
+}
+
+class Telegram_Rejection extends \RuntimeException {
+	public function __construct( int $error_code, public int $retry_after ) {
+		parent::__construct( sprintf( 'Telegram rejected the notification (API code %d).', $error_code ) );
+	}
+}
+
 function send_order( int $order_id, int $attempt = 0, bool $retry_unconfirmed = false, string $retry_chat_id = '', bool $resend = false ): string {
 	try {
 		return deliver_order( $order_id, $attempt, $retry_unconfirmed, $retry_chat_id, $resend );
@@ -329,7 +335,12 @@ function deliver_order( int $order_id, int $attempt, bool $retry_unconfirmed, st
 
 	$lock = 'wcton:' . substr( hash( 'sha256', $wpdb->prefix . ':' . DB_NAME . ':' . $order_id ), 0, 48 );
 	if ( '1' !== (string) $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, 0)', $lock ) ) ) {
-		throw new \RuntimeException( 'Could not acquire the order delivery lock.' );
+		$error = new \RuntimeException( 'Could not acquire the order delivery lock.' );
+		if ( schedule_delivery_retry( $order_id, $attempt, $retry_chat_id, $resend ) ) {
+			log_order_error( $order_id, $error );
+			return 'scheduled';
+		}
+		throw $error;
 	}
 
 	try {
@@ -345,11 +356,20 @@ function deliver_order( int $order_id, int $attempt, bool $retry_unconfirmed, st
 		if ( ! $resend && $order->get_meta( MESSAGE_ID_META ) ) {
 			return 'already_sent';
 		}
+		$retry_unconfirmed = $retry_unconfirmed || ! $resend || $attempt > 0;
 		if ( $order->get_meta( IN_FLIGHT_META ) && ! $retry_unconfirmed ) {
 			throw new \RuntimeException( 'A previous delivery is unconfirmed. Check the Telegram chat before retrying.' );
 		}
 
-		list( $base, $chat_ids ) = configuration();
+		try {
+			list( $base, $chat_ids ) = configuration();
+		} catch ( \RuntimeException $error ) {
+			if ( schedule_delivery_retry( $order_id, $attempt, $retry_chat_id, $resend ) ) {
+				log_order_error( $order_id, $error );
+				return 'scheduled';
+			}
+			throw $error;
+		}
 		if ( $retry_chat_id !== '' ) {
 			$chat_ids = array_intersect( $chat_ids, array( $retry_chat_id ) );
 		}
@@ -371,16 +391,24 @@ function deliver_order( int $order_id, int $attempt, bool $retry_unconfirmed, st
 			if ( ! $resend && isset( $deliveries[ $chat_id ]['message_id'] ) ) {
 				continue;
 			}
+			if ( ! empty( $deliveries[ $chat_id ]['unconfirmed'] ) && ! $retry_unconfirmed ) {
+				$errors[] = sprintf( '%s — A previous delivery is unconfirmed. Check the Telegram chat before retrying.', $chat_id );
+				continue;
+			}
 			try {
-				if ( ! empty( $deliveries[ $chat_id ]['unconfirmed'] ) && ! $retry_unconfirmed ) {
-					throw new \RuntimeException( 'A previous delivery is unconfirmed. Check the Telegram chat before retrying.' );
-				}
-				$status = send_to_chat( $order, $base, $chat_id, $message ??= message_for( $order ), $attempt, $deliveries, $resend );
+				send_to_chat( $order, $base, $chat_id, $message ??= message_for( $order ), $deliveries );
 				if ( $result !== 'scheduled' ) {
-					$result = $status;
+					$result = 'sent';
 				}
 			} catch ( \RuntimeException $error ) {
-				$errors[] = sprintf( '%s — %s', $chat_id, $error->getMessage() );
+				$detail = sprintf( '%s — %s', $chat_id, $error->getMessage() );
+				$retry_after = $error instanceof Telegram_Rejection ? $error->retry_after : 0;
+				if ( schedule_delivery_retry( $order_id, $attempt, $chat_id, $resend, $retry_after ) ) {
+					log_order_error( $order_id, new \RuntimeException( $detail ) );
+					$result = 'scheduled';
+				} else {
+					$errors[] = $detail . ' Could not schedule a delivery retry.';
+				}
 			}
 		}
 		if ( $errors ) {
@@ -392,7 +420,7 @@ function deliver_order( int $order_id, int $attempt, bool $retry_unconfirmed, st
 	}
 }
 
-function send_to_chat( \WC_Order $order, string $base, string $chat_id, string $message, int $attempt, array &$deliveries, bool $resend = false ): string {
+function send_to_chat( \WC_Order $order, string $base, string $chat_id, string $message, array &$deliveries ): void {
 	$deliveries[ $chat_id ]['unconfirmed'] = true;
 	$order->update_meta_data( CHAT_DELIVERY_META, $deliveries );
 	$order->save_meta_data();
@@ -403,7 +431,7 @@ function send_to_chat( \WC_Order $order, string $base, string $chat_id, string $
 		$deliveries[ $chat_id ] = array( 'message_id' => $message_id );
 		$order->update_meta_data( CHAT_DELIVERY_META, $deliveries );
 		$order->save_meta_data();
-		return 'sent';
+		return;
 	}
 
 	$error_code = $data['error_code'] ?? null;
@@ -411,17 +439,8 @@ function send_to_chat( \WC_Order $order, string $base, string $chat_id, string $
 		unset( $deliveries[ $chat_id ]['unconfirmed'] );
 		$order->update_meta_data( CHAT_DELIVERY_META, $deliveries );
 		$order->save_meta_data();
-		if ( $error_code === 429 && $attempt < MAX_RATE_LIMIT_RETRIES ) {
-			$delay = max( 60, (int) ( $data['parameters']['retry_after'] ?? 60 ) );
-			$args = array( $order->get_id(), $attempt + 1, false, $chat_id );
-			if ( $resend ) {
-				$args[] = true;
-			}
-			if ( as_schedule_single_action( time() + $delay, SEND_HOOK, $args, GROUP ) ) {
-				return 'scheduled';
-			}
-		}
-		throw new \RuntimeException( sprintf( 'Telegram rejected the notification (API code %d).', $error_code ) );
+		$retry_after = $error_code === 429 ? (int) ( $data['parameters']['retry_after'] ?? 0 ) : 0;
+		throw new Telegram_Rejection( $error_code, $retry_after );
 	}
 	throw new \RuntimeException( 'Bot API did not return a message ID. Delivery is unconfirmed.' );
 }
