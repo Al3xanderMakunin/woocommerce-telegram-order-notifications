@@ -103,7 +103,7 @@ function render_manual_send_notice(): void {
 		'unpaid_order'      => array( 'error', 'WooCommerce ещё не подтвердил оплату заказа.' ),
 		'already_sent'      => array( 'info', 'Telegram уже принял уведомление об этом заказе.' ),
 		'sent'              => array( 'success', 'Telegram принял уведомление.' ),
-		'scheduled'         => array( 'warning', 'Telegram ограничил частоту запросов. Повтор поставлен в очередь.' ),
+		'scheduled'         => array( 'warning', 'Не все доставки подтверждены. Повтор поставлен в очередь.' ),
 		'failed'            => array( 'error', 'Возникли ошибки при отправке в указанные чаты.' ),
 	);
 	list( $type, $message ) = $messages[ $result ];
