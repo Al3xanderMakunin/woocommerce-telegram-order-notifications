@@ -120,7 +120,11 @@ function get_order_for_notification( int $order_id ): ?\WC_Order {
 	return $order instanceof \WC_Order && ! $order->has_status( 'checkout-draft' ) ? $order : null;
 }
 
-function is_paid_for_notification( \WC_Order $order ): bool {
+function is_eligible_for_notification( \WC_Order $order ): bool {
+	if ( $order->has_status( 'on-hold' ) ) {
+		return true;
+	}
+
 	// WooCommerce can put cash-on-delivery orders into processing before payment is collected.
 	return $order->is_paid() &&
 		( $order->get_payment_method() !== 'cod' || $order->has_status( 'completed' ) );
@@ -142,7 +146,7 @@ function log_order_error( int $order_id, \RuntimeException $error ): void {
 
 function enqueue_automatically( int $order_id ): void {
 	$order = get_order_for_notification( $order_id );
-	if ( ! did_action( 'action_scheduler_init' ) || ! $order || ! is_paid_for_notification( $order ) ||
+	if ( ! did_action( 'action_scheduler_init' ) || ! $order || ! is_eligible_for_notification( $order ) ||
 		$order->get_meta( MESSAGE_ID_META ) || $order->get_meta( IN_FLIGHT_META ) ||
 		$order->get_meta( CHAT_DELIVERY_META ) ) {
 		return;
@@ -348,8 +352,8 @@ function deliver_order( int $order_id, int $attempt, bool $retry_unconfirmed, st
 		if ( ! $order ) {
 			return 'unavailable_order';
 		}
-		if ( ! is_paid_for_notification( $order ) ) {
-			return 'unpaid_order';
+		if ( ! is_eligible_for_notification( $order ) ) {
+			return 'ineligible_order';
 		}
 		// Another worker may have saved a receipt before we acquired the lock.
 		$order->read_meta_data( true );
@@ -499,8 +503,8 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 				$failed = true;
 				continue;
 			}
-			if ( ! is_paid_for_notification( $order ) ) {
-				\WP_CLI::warning( sprintf( 'Order %d is not paid.', $order->get_id() ) );
+			if ( ! is_eligible_for_notification( $order ) ) {
+				\WP_CLI::warning( sprintf( 'Order %d is neither on hold nor eligible as a paid order.', $order->get_id() ) );
 				$failed = true;
 				continue;
 			}
