@@ -12,6 +12,11 @@ namespace WC_Telegram_Order_Notifications {
 	function is_admin() { return false; }
 	function add_action( ...$args ) {}
 	function time() { return $GLOBALS['now'] ?? 1000; }
+	function did_action( $hook ) { return $hook === 'action_scheduler_init'; }
+	function as_enqueue_async_action( ...$args ) {
+		$GLOBALS['queued'][] = $args;
+		return 1;
+	}
 	function as_has_scheduled_action( ...$args ) { return false; }
 	function as_schedule_single_action( ...$args ) {
 		$GLOBALS['scheduled'][] = $args;
@@ -60,12 +65,14 @@ namespace WC_Telegram_Order_Notifications {
 
 	class Test_Order {
 		public array $meta = array();
+		public string $status = 'pending';
+		public bool $paid = false;
 
 		public function get_id() { return 42; }
 		public function get_meta( $key, ...$args ) { return $this->meta[ $key ] ?? ( $key === CHAT_DELIVERY_META ? array() : '' ); }
 		public function update_meta_data( $key, $value ) { $this->meta[ $key ] = $value; }
-		public function is_paid() { return true; }
-		public function has_status( $status ) { return false; }
+		public function is_paid() { return $this->paid; }
+		public function has_status( $status ) { return $this->status === $status; }
 		public function get_currency() { return 'RUB'; }
 		public function get_items() { return array(); }
 		public function get_total_discount( $exclude_tax ) { return 0; }
@@ -96,6 +103,15 @@ namespace WC_Telegram_Order_Notifications {
 		),
 	);
 
+	$GLOBALS['queued'] = array();
+	enqueue_automatically( 42 );
+	expect( array(), $GLOBALS['queued'] );
+	expect( 'ineligible_order', send_order( 42 ) );
+
+	$GLOBALS['order']->status = 'on-hold';
+	enqueue_automatically( 42 );
+	expect( array( array( SEND_HOOK, array( 42, 0, false ), GROUP ) ), $GLOBALS['queued'] );
+
 	$GLOBALS['lock_result'] = '0';
 	expect( 'scheduled', send_order( 42 ) );
 	expect( array( 1060, SEND_HOOK, array( 42, 1, true, '', false ), GROUP ), array_shift( $GLOBALS['scheduled'] ) );
@@ -117,6 +133,10 @@ namespace WC_Telegram_Order_Notifications {
 	}
 	expect( array(), $GLOBALS['scheduled'] );
 	expect( array( '-123', '-456', '-123', '-123', '-123', '-123' ), $GLOBALS['requests'] );
+	$GLOBALS['order']->status = 'processing';
+	$GLOBALS['order']->paid = true;
+	enqueue_automatically( 42 );
+	expect( 1, count( $GLOBALS['queued'] ) );
 	expect( 'already_sent', send_order( 42 ) );
 	expect( array(
 		'-123' => array( 'message_id' => 123 ),
