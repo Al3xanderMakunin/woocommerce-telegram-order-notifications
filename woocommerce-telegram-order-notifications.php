@@ -200,6 +200,48 @@ function telegram_link( string $text, string $url ): string {
 	return $url !== '' ? '<a href="' . htmlspecialchars( $url, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8' ) . '">' . $text . '</a>' : $text;
 }
 
+function order_attribution_lines( \WC_Order $order ): array {
+	$source_type = $order->get_meta( '_wc_order_attribution_source_type' );
+	$type_label = match ( $source_type ) {
+		'utm' => 'UTM',
+		'organic' => 'Органический поиск',
+		'referral' => 'Переход с другого сайта',
+		'typein' => 'Прямой заход',
+		'admin' => 'Заказ из админки',
+		'mobile_app' => 'Мобильное приложение WooCommerce',
+		'pos' => 'Точка продаж',
+		default => '',
+	};
+
+	$lines = $type_label !== '' ? array( 'Тип: ' . $type_label ) : array();
+	$fields = array(
+		'utm_source'   => 'Источник',
+		'utm_medium'   => 'Канал',
+		'utm_campaign' => 'Кампания',
+		'utm_content'  => 'Контент',
+		'utm_term'     => 'Ключевое слово',
+		'utm_id'       => 'ID кампании',
+	);
+
+	foreach ( $fields as $key => $label ) {
+		$value = $order->get_meta( '_wc_order_attribution_' . $key );
+		$value = is_string( $value ) ? trim( preg_replace( '/[\x00-\x20\x7F]+/', ' ', $value ) ) : '';
+		if ( ! in_array( $value, array( '', '(none)', '(direct)' ), true ) ) {
+			$lines[ $key ] = $label . ': ' . $value;
+		}
+	}
+
+	if ( $source_type === 'referral' && ! isset( $lines['utm_source'] ) ) {
+		$referrer = $order->get_meta( '_wc_order_attribution_referrer' );
+		$host = is_string( $referrer ) ? wp_parse_url( $referrer, PHP_URL_HOST ) : null;
+		if ( $host ) {
+			$lines[] = 'Источник: ' . $host;
+		}
+	}
+
+	return $lines === array() ? array() : array_merge( array( '', 'Источник трафика' ), $lines );
+}
+
 function message_for( \WC_Order $order ): string {
 	$escape = static fn( string $text ): string => htmlspecialchars( $text, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8' );
 	$use_tax = $order->get_prices_include_tax();
@@ -277,6 +319,7 @@ function message_for( \WC_Order $order ): string {
 		),
 		array_map( $escape, billing_address_lines( $order ) ),
 		$comment !== '' ? array( '', 'Комментарий: ' . $escape( $comment ) ) : array(),
+		array_map( $escape, order_attribution_lines( $order ) ),
 		array(
 			'',
 			'Поздравляем вас с продажей.',
