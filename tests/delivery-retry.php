@@ -81,6 +81,39 @@ namespace WC_Telegram_Order_Notifications {
 	}
 	class_alias( Test_Order::class, 'WC_Order' );
 
+	$attributed_order = new Test_Order();
+	expect( false, str_contains( message_for( $attributed_order ), 'Источник трафика' ) );
+
+	$attributed_order->meta = array(
+		'_wc_order_attribution_source_type'  => 'utm',
+		'_wc_order_attribution_utm_source'   => 'ig',
+		'_wc_order_attribution_utm_medium'   => 'social',
+		'_wc_order_attribution_utm_content'  => 'link_in_bio',
+		'_wc_order_attribution_utm_campaign' => "Promo <sale> &\n partners",
+		'_wc_order_attribution_utm_term'     => '(none)',
+		'_wc_order_attribution_utm_id'       => '0',
+	);
+	$message = message_for( $attributed_order );
+	expect( true, str_contains( $message, "Источник трафика\nТип: UTM\nИсточник: ig\nКанал: social\nКампания: Promo &lt;sale&gt; &amp; partners\nКонтент: link_in_bio\nID кампании: 0" ) );
+	expect( false, str_contains( $message, 'Ключевое слово:' ) );
+
+	$attributed_order->meta = array(
+		'_wc_order_attribution_source_type' => 'typein',
+		'_wc_order_attribution_utm_source'  => '(direct)',
+		'_wc_order_attribution_utm_medium'  => array( 'invalid' ),
+	);
+	expect( true, str_contains( message_for( $attributed_order ), "Источник трафика\nТип: Прямой заход\n\n" ) );
+
+	$attributed_order->meta = array(
+		'_wc_order_attribution_source_type' => 'referral',
+		'_wc_order_attribution_referrer'   => 'https://partner.example/path?key=private',
+	);
+	$message = message_for( $attributed_order );
+	expect( true, str_contains( $message, "Источник трафика\nТип: Переход с другого сайта\nИсточник: partner.example\n\n" ) );
+	expect( false, str_contains( $message, '?key=' ) );
+
+	echo "Order attribution checks passed.\n";
+
 	$GLOBALS['wpdb'] = new class {
 		public string $prefix = 'wp_';
 		public function prepare( $sql, $value ) { return $sql; }
