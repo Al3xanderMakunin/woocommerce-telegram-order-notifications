@@ -115,9 +115,11 @@ function render_settings_page(): void {
 		return;
 	}
 	$settings = (array) get_option( SETTINGS_OPTION, array() );
+	$plugin = get_file_data( __DIR__ . '/woocommerce-telegram-order-notifications.php', array( 'url' => 'Plugin URI' ) );
 	?>
 	<div class="wrap">
 		<h1>WooCommerce Telegram</h1>
+		<p><a href="<?php echo esc_url( $plugin['url'] ); ?>">Репозиторий на GitHub</a></p>
 		<?php settings_errors(); ?>
 		<?php render_manual_send_notice(); ?>
 		<form action="options.php" method="post">
