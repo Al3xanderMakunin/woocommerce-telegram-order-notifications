@@ -5,6 +5,7 @@
  * Description: Sends order notifications to Telegram independently of WordPress email.
  * Version: 1.2.0
  * Author: Александр Макунин
+ * Author URI: https://github.com/Al3xanderMakunin
  * Requires at least: 6.5
  * Requires PHP: 8.0
  * Requires Plugins: woocommerce
